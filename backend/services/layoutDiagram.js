@@ -119,9 +119,10 @@ function layoutFlowchart(nodes, edges) {
   //    steps leading into them sit, so branches stay on their own side and arrows cross
   //    less. Each row is centred on x = 0
   const boxes = new Map(); // id → { x, y, width, height }
+  const rowBounds = new Map(); // row number → { top, bottom }, for routing arrows along the gaps
   const centreX = (id) => boxes.get(id).x + boxes.get(id).width / 2;
   let y = 0;
-  rows.filter(Boolean).forEach((ids) => {
+  rows.forEach((ids, r) => {
     const parentAverage = (id) => {
       const parents = forwardEdges.filter((e) => e.to === id && boxes.has(e.from)).map((e) => centreX(e.from));
       return parents.length ? parents.reduce((a, b) => a + b, 0) / parents.length : 0;
@@ -136,6 +137,7 @@ function layoutFlowchart(nodes, edges) {
       boxes.set(id, { x, y: y + (rowHeight - sizes[i].height) / 2, ...sizes[i] });
       x += sizes[i].width + COLUMN_GAP;
     });
+    rowBounds.set(r, { top: y, bottom: y + rowHeight });
     y += rowHeight + ROW_GAP;
   });
 
@@ -149,40 +151,80 @@ function layoutFlowchart(nodes, edges) {
   const shapes = [...nodeShapes.values()];
 
   // 4. Arrows. Into the very next row: straight down, bottom-middle to top-middle.
-  //    Skipping rows: around the left side, so it doesn't cut through the steps in between.
-  //    Loops: around the right side, back up to the earlier step
+  //    Everything else — loops back up, and arrows that skip rows — is a "detour": it goes
+  //    out to a lane beside the diagram, along it, and back in, so it never cuts through
+  //    the steps in between
   const all = [...boxes.values()];
   const diagramLeft = Math.min(...all.map((b) => b.x));
   const diagramRight = Math.max(...all.map((b) => b.x + b.width));
-  let leftLanes = 0;
-  let rightLanes = 0;
+
+  // A detour may only leave or enter a step through its side if that step is at that end
+  // of its row (otherwise it would run through its neighbour), and each side point carries
+  // only one arrow
+  const rowEnds = new Map(); // id → { left, right }: is it first / last in its row?
+  rows.forEach((ids) => ids.forEach((id, i) => rowEnds.set(id, { left: i === 0, right: i === ids.length - 1 })));
+  const usedSides = new Set(); // "id:left" / "id:right"
+  const canUseSide = (id, side) => rowEnds.get(id)[side] && !usedSides.has(`${id}:${side}`);
+  // Where a step's left or right side is at mid-height (a parallelogram's sides slant in)
+  const sideX = (id, side) => {
+    const box = boxes.get(id);
+    const inset = sideInset(FLOW_NODE_STYLES[byId.get(id).type].shape, box.width, box.height);
+    return side === 'left' ? box.x + inset : box.x + box.width - inset;
+  };
+
+  // First part of a detour, from a step out to its lane: straight out of its side if it can,
+  // otherwise out of its bottom and along the gap below its row, where there are no boxes
+  const leave = (id, side, laneX) => {
+    const box = boxes.get(id);
+    if (canUseSide(id, side)) {
+      usedSides.add(`${id}:${side}`);
+      const middleY = box.y + box.height / 2;
+      return [sideX(id, side), middleY, laneX, middleY];
+    }
+    const gapY = rowBounds.get(rowOf.get(id)).bottom + ROW_GAP / 2;
+    const middleX = box.x + box.width / 2;
+    return [middleX, box.y + box.height, middleX, gapY, laneX, gapY];
+  };
+  // Last part, from the lane into a step: into its side if it can, otherwise along the gap
+  // above its row and down into its top
+  const arrive = (id, side, laneX) => {
+    const box = boxes.get(id);
+    if (canUseSide(id, side)) {
+      usedSides.add(`${id}:${side}`);
+      const middleY = box.y + box.height / 2;
+      return [laneX, middleY, sideX(id, side), middleY];
+    }
+    const gapY = rowBounds.get(rowOf.get(id)).top - ROW_GAP / 2;
+    const middleX = box.x + box.width / 2;
+    return [laneX, gapY, middleX, gapY, middleX, box.y];
+  };
+
+  // Shortest detours first: they take the lanes nearest the diagram, and longer ones go
+  // around the outside of them instead of crossing them
+  const rowsSpanned = (e) => Math.abs(rowOf.get(e.to) - rowOf.get(e.from));
+  const detours = edges
+    .filter((e) => loopEdges.has(e) || rowsSpanned(e) > 1)
+    .sort((a, b) => rowsSpanned(a) - rowsSpanned(b));
+  const lanesUsed = { left: 0, right: 0 };
+  const detourPoints = new Map();
+  detours.forEach((e) => {
+    // Loops lean right and row-skips lean left, so the two kinds don't tangle — but the
+    // side where more of the arrow's two ends can go straight in or out wins
+    const preferred = loopEdges.has(e) ? 'right' : 'left';
+    const other = preferred === 'right' ? 'left' : 'right';
+    const freeEnds = (side) => Number(canUseSide(e.from, side)) + Number(canUseSide(e.to, side));
+    const side = freeEnds(other) > freeEnds(preferred) ? other : preferred;
+    const laneX =
+      side === 'right'
+        ? diagramRight + LANE_GAP + LANE_SPACING * lanesUsed.right++
+        : diagramLeft - LANE_GAP - LANE_SPACING * lanesUsed.left++;
+    detourPoints.set(e, [...leave(e.from, side, laneX), ...arrive(e.to, side, laneX)]);
+  });
+
   edges.forEach((e) => {
     const from = boxes.get(e.from);
     const to = boxes.get(e.to);
-    const fromMiddleY = from.y + from.height / 2;
-    const toMiddleY = to.y + to.height / 2;
-    const fromInset = sideInset(FLOW_NODE_STYLES[byId.get(e.from).type].shape, from.width, from.height);
-    const toInset = sideInset(FLOW_NODE_STYLES[byId.get(e.to).type].shape, to.width, to.height);
-    let points;
-    if (loopEdges.has(e)) {
-      const laneX = diagramRight + LANE_GAP + LANE_SPACING * rightLanes++;
-      points = [
-        from.x + from.width - fromInset, fromMiddleY,
-        laneX, fromMiddleY,
-        laneX, toMiddleY,
-        to.x + to.width - toInset, toMiddleY,
-      ];
-    } else if (rowOf.get(e.to) - rowOf.get(e.from) > 1) {
-      const laneX = diagramLeft - LANE_GAP - LANE_SPACING * leftLanes++;
-      points = [
-        from.x + fromInset, fromMiddleY,
-        laneX, fromMiddleY,
-        laneX, toMiddleY,
-        to.x + toInset, toMiddleY,
-      ];
-    } else {
-      points = [from.x + from.width / 2, from.y + from.height, to.x + to.width / 2, to.y];
-    }
+    const points = detourPoints.get(e) || [from.x + from.width / 2, from.y + from.height, to.x + to.width / 2, to.y];
     // from / to attach the arrow to its two shapes, so it follows them when they're moved
     const ends = { from: nodeShapes.get(e.from).id, to: nodeShapes.get(e.to).id };
     shapes.push(makeShape({ type: 'arrow', points, text: e.label, fontSize: 14, dashed: false, ...ends }));
