@@ -85,7 +85,7 @@ const cleanLabel = (value) => (typeof value === 'string' ? value.trim().slice(0,
 // The schema makes Gemini's answer the right shape, but the content still isn't trusted:
 // drop node types that don't belong to this kind of diagram, repeated ids, and edges that
 // point at nodes which don't exist or loop straight back to the same node
-function cleanDiagram(raw) {
+export function cleanDiagram(raw) {
   if (!raw || !NODE_TYPES[raw.kind]) throw new Error('AI did not return a flowchart or use case diagram');
 
   const nodes = [];
@@ -126,7 +126,7 @@ function parseAiJson(result) {
 
 // Turns whatever Gemini returns into shapes that actually match our schema — AI output
 // is never trusted as-is, every field gets checked or replaced with a safe default
-function sanitizeShape(raw) {
+export function sanitizeShape(raw) {
   if (!raw || !SKETCH_SHAPE_TYPES.includes(raw.type)) return null;
 
   const stroke = PALETTE.includes(raw.stroke) ? raw.stroke : PALETTE[0];
