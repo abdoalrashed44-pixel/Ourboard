@@ -9,6 +9,7 @@ import Board from './models/Board.js';
 import authRoutes from './routes/auth.js';
 import { readToken } from './services/tokens.js';
 import { generateDiagram, convertSketch, explainSelection } from './services/generateDiagram.js';
+import { checkShapeEvent, createAiLimiter, withTimeout, checkPrompt, checkImagePayload } from './services/guards.js';
 
 // Without this secret nobody could sign in, so stop straight away with a clear message
 // instead of failing in a confusing way later
@@ -80,6 +81,9 @@ const cleanBoardName = (value) => String(value ?? "").trim().slice(0, 40);
 // What the boards screen needs to know about each board
 const boardSummary = (board) => ({ name: board.boardId, updatedAt: board.updatedAt });
 
+// Shared by every connection, so opening a second tab doesn't give anyone extra AI requests
+const runAiLimited = createAiLimiter();
+
 // Listen for users connecting to the whiteboard
 io.on("connection", (socket) => {
   const userId = socket.data.user.id;
@@ -98,6 +102,12 @@ io.on("connection", (socket) => {
   ["shape:add", "shape:update", "shape:delete"].forEach((event) => {
     socket.on(event, (payload) => {
       if (!socket.data.boardId) return;
+      // A malformed shape is dropped here, so it never reaches anyone else's canvas
+      const problem = checkShapeEvent(event, payload);
+      if (problem) {
+        console.warn(`${event} from ${socket.data.user.username} dropped: ${problem}`);
+        return;
+      }
       socket.to(socket.data.boardId).emit(event, payload);
     });
   });
@@ -223,8 +233,10 @@ io.on("connection", (socket) => {
   // to the requester, whose browser moves them into empty space on the board and then
   // shares them through the normal undo-tracked add flow — the same way Convert works
   socket.on("board:generate", async (prompt, callback) => {
+    if (typeof callback !== "function") return;
     try {
-      const shapes = await generateDiagram(prompt);
+      const cleanPrompt = checkPrompt(prompt);
+      const shapes = await runAiLimited(userId, () => withTimeout(generateDiagram(cleanPrompt)));
       callback({ success: true, shapes });
     } catch (err) {
       console.error("board:generate failed:", err.message);
@@ -237,8 +249,10 @@ io.on("connection", (socket) => {
   // swaps the shapes in locally via the existing undo/delete/add flow, which already
   // handles telling everyone else
   socket.on("board:convertSketch", async (payload, callback) => {
+    if (typeof callback !== "function") return;
     try {
-      const shapes = await convertSketch(payload);
+      checkImagePayload(payload);
+      const shapes = await runAiLimited(userId, () => withTimeout(convertSketch(payload)));
       callback({ success: true, shapes });
     } catch (err) {
       console.error("board:convertSketch failed:", err.message);
@@ -249,8 +263,10 @@ io.on("connection", (socket) => {
   // A user selected part of the board and asked the AI to explain it — read-only, no
   // shapes are added or changed, just a plain-text answer sent back to whoever asked
   socket.on("board:explainSelection", async (payload, callback) => {
+    if (typeof callback !== "function") return;
     try {
-      const explanation = await explainSelection(payload);
+      checkImagePayload(payload);
+      const explanation = await runAiLimited(userId, () => withTimeout(explainSelection(payload)));
       callback({ success: true, explanation });
     } catch (err) {
       console.error("board:explainSelection failed:", err.message);
