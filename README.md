@@ -79,20 +79,20 @@ Open <http://localhost:5173>. The frontend talks to `http://localhost:5000` by d
 | `JWT_SECRET` | Yes | Signs the sign-in tokens (valid 7 days). The server refuses to start without it. |
 | `MONGODB_URI` | Yes | MongoDB connection string where users and boards are stored. |
 | `GEMINI_API_KEY` | For AI features | Key for Google Gemini, used by Generate, Convert and Explain. |
-| `FRONTEND_URL` | In deployment | The deployed frontend's address, e.g. `https://ourboard.onrender.com` (no trailing slash). Added to the CORS allow-list next to `http://localhost:5173`. |
+| `FRONTEND_URL` | In deployment | The deployed frontend's address, e.g. `https://ourboard.vercel.app` (no trailing slash). Added to the CORS allow-list next to `http://localhost:5173`. |
 | `PORT` | No | Port to listen on. Defaults to 5000; Render sets it for you. |
 
-### Frontend (set at build time)
+### Frontend (set at build time, in Vercel's Environment Variables)
 
 | Variable | Required | What it does |
 | --- | --- | --- |
 | `VITE_BACKEND_URL` | In deployment | The deployed backend's address, e.g. `https://ourboard-api.onrender.com`. Defaults to `http://localhost:5000`. |
 
-## Deploy to Render
+## Deployment
 
-Deploy the backend first, because the frontend needs its address.
+The backend runs on **Render** and the frontend on **Vercel**. Deploy the backend first, because the frontend needs its address.
 
-### Backend: Web Service
+### Backend: Render Web Service
 
 1. In Render, choose **New > Web Service** and connect this repository.
 2. Settings:
@@ -104,19 +104,16 @@ Deploy the backend first, because the frontend needs its address.
 4. In MongoDB Atlas, under **Network Access**, allow connections from Render (for a student project, `0.0.0.0/0` is the simplest).
 5. Deploy and copy the service URL, e.g. `https://ourboard-api.onrender.com`.
 
-### Frontend: Static Site
+### Frontend: Vercel
 
-1. Choose **New > Static Site** and connect the same repository.
-2. Settings:
-   - **Root Directory:** `frontend`
-   - **Build Command:** `npm install && npm run build`
-   - **Publish Directory:** `dist`
-3. Under **Environment**, add `VITE_BACKEND_URL` set to the backend URL from the step above.
-4. Deploy and copy the site URL.
+1. In Vercel, choose **Add New > Project** and import this repository.
+2. Set **Root Directory** to `frontend`. Vercel detects Vite, so the build command (`npm run build`) and output directory (`dist`) need no changes.
+3. Under **Environment Variables**, add `VITE_BACKEND_URL` set to the Render backend URL from the step above.
+4. Deploy and copy the production URL. Every pull request also gets its own preview deployment.
 
 ### Connect the two
 
-Go back to the backend service, add `FRONTEND_URL` set to the static site's URL, and save; Render redeploys it. Without this step the browser blocks the frontend's requests (a CORS error in the console).
+Go back to the Render service, add `FRONTEND_URL` set to the Vercel production URL, and save; Render redeploys it. Without this step the browser blocks the frontend's requests (a CORS error in the console). Only that one address is allowed, so Vercel preview deployments can load the page but cannot sign in.
 
 > On Render's free plan the backend sleeps after about 15 minutes idle, so the first sign-in after a pause can take up to a minute. Open the backend URL a minute before a demo to wake it.
 
